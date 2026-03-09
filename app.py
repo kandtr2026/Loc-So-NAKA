@@ -61,10 +61,37 @@ def analyze_phongthuy(phone):
             for ps in HUNG_TINH.values():
                 if pair in ps: pt='hung'; break
         pair_types.append(pt)
+
     hlk, hlk_detail = False, []
+
+    # ── Check HLK cặp thường liên tiếp ──
     for i in range(len(pair_types)-1):
         if pair_types[i]=='hung' and pair_types[i+1]=='hung':
             hlk = True; hlk_detail.append(f"{pairs[i]}-{pairs[i+1]}")
+
+    # ── Check HLK giữa cặp thường và cụm CSN (số 5 cầu nối) ──
+    # VD: 1853 → cặp 18(hung) kề CSN 853→83(hung) = HLK ✓
+    # VD: 654↔458 dùng chung chữ số 4 → 648=fail, KHÔNG tính HLK
+    for (ci, cp, cn, cs, ct) in csn:
+        if cs != 'hung':
+            continue
+        # Cặp thường ngay TRƯỚC cụm CSN — kết thúc tại digits[ci-1]
+        if ci >= 2:
+            pre = digits[ci-2:ci]
+            if '5' not in pre:          # bỏ qua nếu là CSN liền kề
+                pre_info = _lookup_pair(pre)
+                if pre_info and pre_info[1] == 'hung':
+                    hlk = True
+                    hlk_detail.append(f"{pre}-{ct}")
+        # Cặp thường ngay SAU cụm CSN — bắt đầu tại digits[ci+1]
+        if ci + 2 < len(digits):
+            post = digits[ci+1:ci+3]
+            if '5' not in post:         # bỏ qua nếu là CSN liền kề
+                post_info = _lookup_pair(post)
+                if post_info and post_info[1] == 'hung':
+                    hlk = True
+                    hlk_detail.append(f"{ct}-{post}")
+
     # Check đuôi hung: 2 số cuối không được là cặp hung tinh
     tail_pair = digits[-2:]
     duoi_hung = False
@@ -238,16 +265,38 @@ def format_phone(p):
     return p
 
 def read_phones_from_upload(uploaded_file):
-    ext = os.path.splitext(uploaded_file.name)[1].lower(); rows = []
-    if ext in ('.xlsx','.xls'):
-        import openpyxl
-        wb = openpyxl.load_workbook(uploaded_file, read_only=True, data_only=True)
-        ws = wb[wb.sheetnames[0]]
-        for row in ws.iter_rows(values_only=True): rows.append(list(row))
-        wb.close()
-    elif ext=='.csv':
+    ext = os.path.splitext(uploaded_file.name)[1].lower()
+    rows = []
+    if ext in ('.xlsx', '.xls'):
+        # Thử openpyxl trước (nhanh, nhẹ)
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(uploaded_file, read_only=True, data_only=True)
+            ws = wb[wb.sheetnames[0]]
+            for row in ws.iter_rows(values_only=True): rows.append(list(row))
+            wb.close()
+        except Exception:
+            # Fallback pandas — hỗ trợ .xls cũ và file bị lỗi nhẹ
+            try:
+                import pandas as pd
+                uploaded_file.seek(0)
+                engine = 'openpyxl' if ext == '.xlsx' else 'xlrd'
+                df = pd.read_excel(uploaded_file, header=None, dtype=str, engine=engine)
+                rows = df.fillna('').values.tolist()
+            except Exception as e:
+                st.error(
+                    f"❌ Không đọc được file Excel.\n\n"
+                    f"**Nguyên nhân thường gặp:** file `.xls` (Excel 97-2003) hoặc file bị hỏng.\n\n"
+                    f"**Cách khắc phục:** Mở file → Lưu lại dạng **.xlsx** → Upload lại.\n\n"
+                    f"`{e}`"
+                )
+                return []
+    elif ext == '.csv':
         content = uploaded_file.read().decode('utf-8-sig')
         for row in csv.reader(content.splitlines()): rows.append(row)
+    else:
+        st.error("❌ Chỉ chấp nhận file .xlsx, .xls, hoặc .csv")
+        return []
     if not rows: return []
     cc = {}
     for row in rows:
@@ -324,7 +373,6 @@ if uploaded:
     m1,m2,m3,m4,m5=st.columns(5)
     m1.metric("Tổng",f"{total:,}"); m2.metric("Số đẹp",f"{beauty:,}"); m3.metric("PT hợp lệ",f"{ptv:,}")
     m4.metric("OK KTC",f"{ktc_ok:,}"); m5.metric("OK SKD",f"{skd_ok:,}")
-
     if search:
         sq=search.replace(" ","").replace(".","").replace("-","")
         msk=df['phone'].str.contains(sq,na=False)
@@ -423,19 +471,16 @@ if uploaded:
         with cc2:
             st.markdown("**🔮 SKD**")
             ck_so = st.checkbox("✅ OK SKD", True, key="cso")
-
         dfc=df[msk].copy()
         if ck_b: dfc=dfc[dfc['has_beauty']==True]
         if ck_ko: dfc=dfc[dfc['ktc_rule']=="✅ OK"]
         if ck_nh: dfc=dfc[dfc['ktc_hlk']==False]
         if ck_ndh: dfc=dfc[dfc['ktc_duoi_hung']==False]
         if ck_so: dfc=dfc[dfc['skd_summary']=="✅ OK"]
-
         st.success(f"**{len(dfc):,}** số thỏa tất cả điều kiện / {total:,} tổng")
         st.dataframe(dfc[['phone_fmt','ktc_summary','skd_summary','skd_r4','skd_r6','categories']].rename(
             columns={'phone_fmt':'SĐT','ktc_summary':'KTC','skd_summary':'SKD','skd_r4':'SKD 4sc','skd_r6':'SKD 6sc','categories':'Số đẹp'}
         ).reset_index(drop=True), use_container_width=True, height=500)
-
         if not dfc.empty:
             sh={}
             main=dfc[['phone_fmt','ktc_summary','ktc_cat_str','ktc_hung_str','skd_summary','skd_r4','skd_l4','skd_r6','skd_l6','categories']].copy()
